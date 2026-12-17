@@ -4,179 +4,156 @@
 
 ---
 
-## English
-
-ModelBest (面壁智能 / MiniCPM) provider plugin for [magpie](https://usemagpie.ai) and OpenCode. Credit balance and daily check-in show up on the account card, and the console token renews itself before it expires.
-
-```
-user_xxxxxx                     积分
-1250 / 1500 积分 · 剩余 83.3%
-  ● 今日已签到                   自动签到
-```
-
-### Install
-
-```bash
-# from GitHub
-magpie plugin add samir2015dzh/magpie-modelbest
-
-# or from a local folder
-magpie plugin add /path/to/magpie-modelbest
-```
-
-Then:
-
-```bash
-magpie plugin login modelbest
-magpie provider test modelbest
-magpie quota
-```
-
-In the app: 插件 → 添加插件, log in on the `ModelBest 面壁智能` row, and turn on 自动签到 for that provider.
-
-### What you log in with
-
-Two credentials, because ModelBest uses two different ones and neither works for the other's job:
-
-| Input | Where to get it | Used for |
-| --- | --- | --- |
-| **API key** `sk-live-…` (required) | Platform console → 密钥 | Inference at `https://api.modelbest.cn/v1` |
-| **Console account** (optional) | The phone/email you sign in to platform.modelbest.cn | Auto-renewal |
-| **Console password** (optional) | Same | Auto-renewal |
-| **Console token** (optional) | Signed-in page, DevTools Console: `copy(localStorage.map_token)` | One-time import; account+password renew it after |
-
-With only the API key, inference works but the card has no credits, no check-in and no renewal. With account + password you never touch the token again. With only the token, you re-paste it every 7 days.
-
-### Where credentials are stored
-
-`~/.config/magpie/plugin-auth.json` (mode 600), the same file magpie uses for every other provider login. The account password is stored there in plaintext, exactly like every other credential magpie keeps.
-
-### Models
-
-Seven chat models, refreshed per account from `GET /v1/models`:
-
-| Model | Context | Notes |
-| --- | --- | --- |
-| `MiniCPM-V-4.7-35B-A3B` | 256k | free, vision, video, reasoning, tool calls |
-| `MiniCPM-V-4.7-1B` | 256k | free, vision, video, reasoning, tool calls |
-| `MiniCPM-V-4.6` | 256k | vision, video, tool calls |
-| `MiniCPM-V-4.5` | 40k | vision, video, tool calls |
-| `MiniCPM5-2B` | 128k | text |
-| `MiniCPM5-1B` | 128k | text, tool calls |
-| `MiniCPM-OCR-Jev` | 32k | vision, file input |
-
-Not listed on purpose: `MiniCPM-OCR-1.0` (only speaks the `document_parse` protocol), `VoxCPM2` (speech synthesis), `MiniCPM-o-4.5-Realtime` (realtime channel) — none of them accept chat completions.
-
-### How auto-renewal works
-
-The console token is a 7-day JWT. There is no refresh endpoint (`/auth/refresh`, `/auth/token/refresh`, `/auth/renew`, `/auth/session/refresh`, `/auth/token` all 404), `/me` does not reissue it, the `sk-live-…` key is rejected by every console endpoint (`10001`), and a guest token only reaches the playground (`10010`). The only way to a new token is `POST /auth/login`, which enforces a slider captcha (`captcha_enabled: true`).
-
-So `ensureConsole()` solves the slider itself when the token has under 3 days left:
-
-1. `POST /auth/captcha` → background image + puzzle piece
-2. Find the gap: the target is a half-transparent dark block, so locate the window that is darker than its surroundings (integral image, ~10 ms)
-3. `POST /auth/captcha/verify {id, x, y}` → one-shot `captcha_id`
-4. `POST /auth/login {account, password, captcha_id}` → new token
-5. `client.auth.set()` writes `consoleToken` / `consoleExpires` back to the account
-
-Single-shot success is roughly two in three; a miss just fetches a new image, up to 8 tries. Measured 10/10 runs passed on the first try.
-
-One gotcha worth repeating: `x` is the gap's **absolute horizontal coordinate in the background image**, not the drag distance. go-captcha's `confirm` callback reports `F = M + J*L`, i.e. the puzzle piece's final `left`. Passing the delta instead keeps you at `20014 人机验证未通过` forever.
-
-### Hooks
-
-| Hook | Behaviour |
-| --- | --- |
-| `config` | Declares provider `modelbest`, `@ai-sdk/openai-compatible`, with a static model table so it works offline |
-| `auth.loader` | `baseURL = https://api.modelbest.cn/v1`; magpie sends the key as `Authorization: Bearer` |
-| `auth.usage` | Reads `/billing/account`, `/rewards`, `/billing/credit-packages`, `/me`; builds the 积分 and 每日签到 windows |
-| `auth.checkin` | `POST /rewards/daily-checkins`, returns `claimed` / `done` |
-| `provider.models` | Refreshes context/output limits from `/v1/models`; falls back to the static table |
-
-Where the credit numbers come from: remaining = sum of `remaining_amount` over active credit packs + `other_available_balance`; total = sum of `original_amount` + `other_available_balance`; the earliest `expires_at` becomes the card's expiry hint.
-
-### Limitations
-
-- The renewal path has never been run end-to-end with a real password — only the whole chain up to `/auth/login` was verified (a fake account reaches the endpoint and returns 账号或密码错误, which proves the captcha was solved and accepted).
-- If the account has email step-up enabled, login returns `step_up_required`; the plugin says so instead of pretending, and you paste a fresh token.
-- A console redesign can break the solver. The symptom is `滑块没解出来` / `人机验证未通过`; pasting a `consoleToken` keeps things working for another 7 days.
-- Credit totals only count currently active packs; expired ones are not in the denominator.
-
-### Self-check
-
-```bash
-MB_KEY=sk-live-… MB_CONSOLE=… node verify.mjs
-```
-
-Runs every hook, then the two expiry branches: invalid token with no account/password (expects `signIn: expired`) and invalid token with a fake account (expects a login failure). `checkin` really calls the endpoint — idempotent once already checked in.
-
-Slider only:
-
-```bash
-node _login_sim.mjs 8 4    # 8 tries max, 4 rounds; prints which attempt passed
-```
-
-### Dependencies
-
-`vendor/jpeg-js` (0.4.4) and `vendor/pngjs` (7.0.0) — pure JS, no build step, MIT, committed to the repo so installing from git needs no `npm install`. They only decode the captcha images. Everything magpie calls is `.mjs` and runs on Bun.
-
----
-
 ## 中文
 
-ModelBest（面壁智能 MiniCPM）的 [magpie](https://usemagpie.ai) / OpenCode 供应商插件。账号卡片上显示积分余额和每日签到，控制台 token 到期前自动续。
+ModelBest（面壁智能 MiniCPM）的 [magpie](https://usemagpie.ai) / OpenCode 供应商插件。
+
+**服务端纯 HTTP 完成登录，不需要浏览器，Docker 容器里直接可用。** 支持账号密码登录、免密手机/邮箱验证码登录、**已登录账号免账密仅填 6 位验证码重验**、**控制台 7 天会话过期时不中断永久 API Key 推理**、**原生 Anthropic Messages / OpenAI Responses 多协议直通**，以及 **API Key 401 自动自愈**。
+
+```
+user_xxxxxx                    积分
+1250 / 1500 积分 · 剩余 83.3%
+  ● 今日已签到                 自动签到
+```
 
 ### 安装
 
 ```bash
-magpie plugin add samir2015dzh/magpie-modelbest   # 从 GitHub
-magpie plugin add /path/to/magpie-modelbest       # 或本地文件夹
-magpie plugin login modelbest
+magpie plugin add samir2015dzh/magpie-modelbest
+magpie plugin login modelbest            # 首次登录选「ModelBest 账号登录（密码）」或「手机 / 邮箱验证码登录（不存密码）」
 magpie provider test modelbest
 magpie quota
 ```
 
 应用里：插件 → 添加插件 → 在 `ModelBest 面壁智能` 那一行登录 → 给这个供应商打开「自动签到」。
 
-### 登录要填什么
+### 四种登录 / 续期方式
 
-两套凭据，因为 ModelBest 推理和积分走的是不同鉴权，互相不通用：
+| 方式 | 适用场景 | 是否存密码 | 积分 / 自动签到 | 到期续期体验 |
+| --- | --- | --- | --- | --- |
+| **ModelBest 账号登录（密码）** | 首次登录，且账号未强制二验时可全静默续期 | 是 | 支持 | 提前 6 小时后台静默续期；开了二验可点下方「已登录账号重验」 |
+| **已登录账号重验（仅填验证码）** | **每周 7 天到期后的日常续期（推荐）** | 沿用已有 | 支持 | **单账号直接弹 6 位验证码框（免输账密）**；多账号点一下选账号再填码 |
+| **手机 / 邮箱验证码登录（不存密码）** | 本身就每次要二验、不想在本地存密码的账号 | **否** | 支持 | 走原生 `/auth/sms-code` / `/auth/email-code`，到期同样一键走「已登录账号重验」 |
+| **直接填 API key（不存密码）** | 只需要推理、不关心积分与签到 | **否** | 仅填控制台 token 时支持 | API key 长期有效；控制台 token 需每 7 天手动更新 |
 
-| 输入 | 从哪拿 | 用途 |
-| --- | --- | --- |
-| **API key** `sk-live-…`（必填） | 控制台「密钥」页 | 推理，`https://api.modelbest.cn/v1` |
-| **控制台账号**（可选） | 登录 platform.modelbest.cn 的手机号/邮箱 | 自动续期 |
-| **控制台密码**（可选） | 同上 | 自动续期 |
-| **控制台 token**（可选） | 已登录网页 F12 Console：`copy(localStorage.map_token)` | 一次性导入，之后靠账号密码续 |
+### 长效保活与推理不断线机制
 
-只填 API key：推理正常，但卡片没有积分、签到和续期。填了账号密码：再也不用管 token。只填 token：7 天后重填一次。
+ModelBest 的推理凭证（`sk-live-…` API Key）长期有效，而查积分与每日签到依赖控制台 7 天 JWT（`map_token`）。控制台常规 `/auth/*` 没有 refresh 接口（后端虽有 `/api/oauth/device/code` 与 `/api/oauth/token`，但目前仅面向官方桌面端白名单 `client_id` 开放，第三方请求返回 `20020 unauthorized_client`）。
+
+插件为此做了四层保活与自愈设计：
+
+1. **推理与控制台会话解耦（默认开启 `keep_inference_on_console_expiry`）**：7 天控制台会话过期时，**不会**把整个账号标成已退出而中断对话推理——`sk-live-…` 仍照常承接所有请求，仅在用量卡片提示「控制台会话已过期，积分与签到已暂停」，有空时点「已登录账号重验（仅填验证码）」填 6 位码即可恢复。若希望过期时立刻把账号标红提醒重登，可在供应商选项里关闭该开关。
+2. **提前 6 小时静默续期（`refreshLead: 6h`）**：未强制二验（或可信环境直接回 `data.code`）的账号在到期前 6 小时就开始后台续期，配合 magpie 指数退避重试，避免短暂网络抖动导致掉线；同一份到期 JWT 触发过一次二验后会自动短路去重，不会在退避周期里反复发短信。
+3. **API Key 401 无感自愈 + 卡片一键同步**：如果 API Key 在控制台被轮换或删除导致推理返回 `401`，且控制台会话仍有效，`loader.fetch` 会自动调控制台接口拉取/重建新 Key、回写配置并重试当前请求；用量卡片也提供 **「同步 API Key」** 和 **「打开控制台」** 快捷按钮。
+4. **单轮 WAF Cookie 亲和与固定 `User-Agent`**：滑块取图、核验与登录在同一轮内沿用 `User-Agent` 与 WAF Cookie，提升稳定性并降低偶发风控抖动。
+
+### 二次验证与每周快速续期
+
+开启了二次验证（或登录来源变化触发 `step_up_required`）的账号无法在后台无人值守填码，控制台会话每 7 天需要人工输一次 6 位验证码：
+
+1. **免输账号密码**：点「重新登录」→ 选 **「已登录账号重验（仅填验证码）」**，插件自动从 `plugin-auth.json` 读取已登录账号（多账号先点一下选账号），自动过滑块发码（沿 `tile_y` 与拼图轮廓求解，单次通过率 95%+），**直接弹出 6 位验证码输入框**。
+2. **复用刚发出的验证码，不发冲突短信**：如果后台到期前试登刚触发过一次验证码（3 分钟内），此时点重验直接沿用该 `challenge_token`，不再发第二条冲突短信；输错数字点「重试」也不乱发重发请求。
+3. **支持输入 `resend` / `重发`**：确实没收到码时，在验证码框里输入 `resend`（或 `重发`）提交，插件立即补发并缓存，再点「重试」直接填入新码即可。
+4. **可信环境免弹框**：服务端判定当前环境可信并在响应里返回 `data.code` 时，插件自动验掉，连验证码框都不会弹。
+5. **临期提醒与防打扰开关**：
+   - 控制台会话剩余不足 48 小时时，用量卡片多显示一行「控制台会话」到期倒计时。
+   - 不希望二验账号到期前由后台主动触发短信，可在 magpie 供应商设置里打开 **「二验账号不后台自动试登」**（`skip_stepup_bg_refresh`；免密验证码登录账号默认不后台发码）。
 
 ### 凭据存在哪
 
-`~/.config/magpie/plugin-auth.json`（权限 600），和 magpie 存其它供应商登录信息是同一个文件。账号密码按 magpie 的惯例明文存本地。
+`~/.config/magpie/plugin-auth.json`（权限 600），和 magpie 存其它供应商登录信息是同一个文件。
 
-### 自动续期怎么做的
+- 选「ModelBest 账号登录（密码）」会在本地保存账号密码以支持静默续期或免账密重验。
+- 不想在本地存密码，可以改用 **「手机 / 邮箱验证码登录（不存密码）」**（完整支持积分、签到与免账密重验），或 **「直接填 API key（不存密码）」**（仅推理，补控制台 token 后可查积分/签到）。
 
-控制台 token 是 7 天的 JWT，没有 refresh 接口（`/auth/refresh` 等一律 404），`/me` 不换发，`sk-live-…` key 读不了控制台（`10001`），游客 token 只到体验中心（`10010`）。唯一的路是重新 `POST /auth/login`，而它强制滑块（`captcha_enabled: true`）。
+### 模型与多协议原生直通
 
-所以 token 剩不到 3 天时 `ensureConsole()` 自己解滑块：
+插件会并行融合公开目录 `GET /api/models` 与账号 `GET /v1/models`，自动同步上下文窗口、免费标记、单价、多模态/工具调用/思考能力以及**原生支持协议（`also`）**，后端新上线的 chat 模型也会自动纳入：
 
-1. `POST /auth/captcha` 拿背景图 + 拼图块
-2. 定位缺口：目标是一块半透明压暗的方块，找「比外圈暗得最多」的窗口（积分图，约 10ms）
-3. `POST /auth/captcha/verify {id, x, y}` 换一次性 `captcha_id`
-4. `POST /auth/login {account, password, captcha_id}` 拿新 token
-5. `client.auth.set()` 把 `consoleToken` / `consoleExpires` 写回账号
+| 模型 | 上下文 | 思考档位 | 原生直通协议（`also`） | 说明 |
+| --- | --- | --- | --- | --- |
+| `MiniCPM-V-4.7-35B-A3B` | 256k | 低/中/高 | Chat Completions + Anthropic Messages | 免费，视觉、视频、工具调用，思考最稳 |
+| `MiniCPM-V-4.7-1B` | 256k | 低/中/高 | Chat Completions + Anthropic Messages | 免费，视觉、视频、工具调用 |
+| `MiniCPM-V-4.6` | 256k | 低/中/高 | Chat Completions | 视觉、视频、工具调用 |
+| `MiniCPM-V-4.5` | 40k | 低/中/高 | Chat Completions | 视觉、视频、工具调用 |
+| `MiniCPM5-2B` | 128k | 低/中/高 | Chat Completions + Anthropic Messages + Responses | 文本，默认就思考 |
+| `MiniCPM5-1B` | 128k | 低/中/高 | Chat Completions + Anthropic Messages + Responses | 文本、工具调用，默认就思考 |
+| `MiniCPM-OCR-Jev` | 32k | 无 | Chat Completions | 视觉、文件输入，不认 reasoning 参数 |
 
-单次通过率约六七成，失败换一张重来，最多 8 次。实测 10/10 都是第 1 次过。
+声明 `also` 后，Claude Code 发往 `/v1/messages`、Codex 发往 `/v1/responses` 的请求会由 magpie 原生透传给 ModelBest，不再降级翻译成 `/v1/chat/completions`。
 
-一个值得重复的坑：`x` 是缺口在背景图里的**绝对横坐标**，不是拖拽位移。go-captcha 的 `confirm` 回调给的是 `F = M + J*L`，即拼图最终 `left`。传位移会一直 `20014 人机验证未通过`。
+默认过滤：`MiniCPM-OCR-1.0`（`document_parse`）、`VoxCPM2`（语音合成）、`MiniCPM-o-4.5-Realtime`（实时通道），都不走 chat completions。
+
+最大输出：后端除 `MiniCPM-o-4.5-Realtime`（4096）外一律报 `max_output_tokens: 0`，插件填 8192 是保守默认，不是真实上限，可以在 magpie 的模型设置页直接改。
+
+### 思考（reasoning）实测
+
+后端把 `reasoning_effort` 当**开关**用，不是档位：
+
+| 请求里加什么 | 结果 |
+| --- | --- |
+| 什么都不加 | 看模型默认：`MiniCPM5-*` 默认就思考，`V-4.6` / `V-4.5` 默认不思考 |
+| `reasoning_effort: "none"` | 关 |
+| `reasoning_effort: "minimal" / "low" / "medium" / "high"` | 开，**四个档位推理量完全一样**（都跑满预算） |
+| `chat_template_kwargs: {enable_thinking: true}` | 开，同上 |
+| `enable_thinking: true` / `thinking: {type:"enabled"}` | 无效，被忽略 |
+| `MiniCPM-OCR-Jev` 上的任何 effort | 无效，这个模型完全不认 |
+
+所以 magpie 里的低/中/高三档选哪个都一样：选任一档 = 开思考，不选 = 用模型默认。
+
+**难题下小模型可能停不下来**：思考会把 `max_tokens` 全吃光，`finish_reason: length`、正文为空（`V-4.7-1B`、`V-4.6`、`V-4.5` 在奥数题下复现过；`V-4.7-35B-A3B` 正常收尾）。这是模型本身的行为，遇到空回复把思考档位取消或换 35B 即可。
 
 ### 限制
 
-- 自动续期没做过「真密码换真 token」的端到端实测，只验到整条链路能走到 `/auth/login`（假账号会返回「账号或密码错误」，说明滑块确实过了并被接受）。
-- 账号开了邮箱二次验证时登录返回 `step_up_required`，插件会明说，此时手动填一次 token。
-- 控制台改版可能让求解器失效，表现是「滑块没解出来」。填一次 `consoleToken` 仍可继续用 7 天。
-- 积分总量只统计当前有效的额度包。
+- 开启二次验证（`step_up_required`）或使用免密验证码登录的账号无法在后台无人值守填 6 位码，控制台积分与签到每 7 天需要点一次「已登录账号重验（仅填验证码）」并填 6 位码（默认不影响 API Key 推理在线）；未开二验的账密账号可提前 6 小时全静默续期。
+- ModelBest 后端虽存在 `/api/oauth/device/code` 与 `/api/oauth/token`（带 `refresh_token`），但目前仅向官方客户端白名单开放，待官方开放第三方 OAuth 客户端注册后再适配。
+- 控制台改版可能让滑块求解失效，表现是「滑块没解出来」或「人机验证未通过」。
+- 积分总量只统计当前有效的额度包，已过期的不计入分母。
+
+### 自测
+
+```bash
+node --test index.test.mjs                       # 离线单测（14 项，覆盖保活解耦、免账密重验、401 自愈、多协议、滑块等）
+node verify.mjs                                  # 静态检查 + 在线融合 /api/models 与登录/验证码接口探活
+node _login_sim.mjs                              # 在线测试滑块求解命中率
+MB_ACCOUNT=... MB_PASSWORD=... node verify.mjs   # 真账号跑完整钩子（可选）
+```
+
+### 依赖
+
+`vendor/jpeg-js`（0.4.4）和 `vendor/pngjs`（7.0.0），纯 JS、无构建、MIT，已提交进仓库，从 git 安装不需要 `npm install`。只用来解验证码图片。全流程只有 HTTP，没有浏览器、没有外部二进制。
+
+---
+
+## English
+
+ModelBest (面壁智能 / MiniCPM) provider plugin for [magpie](https://usemagpie.ai) and OpenCode.
+
+**Pure server-side HTTP — no browser required, works in Docker.** Features code-only re-verification for saved accounts, passwordless SMS/email OTP login, uninterrupted API-key inference when the 7-day console session expires, native Anthropic Messages / OpenAI Responses passthrough (`also`), and automatic 401 API key self-healing.
+
+### Install
+
+```bash
+magpie plugin add samir2015dzh/magpie-modelbest
+magpie plugin login modelbest
+magpie provider test modelbest
+magpie quota
+```
+
+### Highlights (v0.7.0)
+
+- **Code-only re-verification**: Reads saved accounts from `plugin-auth.json`, skips username/password prompts (0 prompts for 1 account, 1-click picker for multiple), solves the slider via `tile_y` + puzzle alpha-mask, and jumps straight to the 6-digit code box. Reuses fresh pending challenges within 3 minutes and supports typing `resend`.
+- **Passwordless OTP login**: Native `/auth/sms-code` + `/auth/phone-login` and `/auth/email-code` + `/auth/email-login` without storing passwords on disk.
+- **Uninterrupted API inference (`keep_inference_on_console_expiry`, default on)**: When the 7-day console JWT expires (credits/check-in only), the permanent `sk-live-…` API key keeps serving chat/agent traffic without marking the account signed out. Non-2FA password accounts silently renew with a 6-hour `refreshLead`.
+- **401 API key self-healing & Usage card actions**: If an API key is rotated on the console, `loader.fetch` silently retrieves the active key using a valid console session, saves it back, and retries the request; Usage cards also provide quick **Sync API Key** and **Open Console** actions.
+- **Native multi-protocol passthrough (`also`) + live `/api/models` fusion**: Automatically enables native `@ai-sdk/anthropic` (`/v1/messages`) and `@ai-sdk/openai` (`/v1/responses`) passthrough for models that support them, syncing free flags, pricing, and capabilities directly from `/api/models`.
+
+### Tests
+
+```bash
+node --test index.test.mjs
+node verify.mjs
+```
 
 ## License
 

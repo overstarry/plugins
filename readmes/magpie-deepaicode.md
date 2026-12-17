@@ -5,7 +5,7 @@ A magpie provider plugin that makes **DeepAI Code** models available to every ag
 and sends the **real device fingerprint** for the daily Theos grant, exactly like the
 official desktop app does.
 
-> Status: v0.2.1 — 61 unit tests green; real-account regression on 2026-11-06/07:
+> Status: v0.2.4 — 63 unit tests green; real-account regression on 2026-11-06/07:
 > chat, streaming, tool calls and image input all work; quota and check-in read live values.
 > Upstream thinking arrives in `reasoning`; magpie renders it natively (PROTOCOL.md §4).
 
@@ -77,10 +77,15 @@ Pass as the plugin's `options` (Plugins → installed → options, or
 | Option | Default | Meaning |
 |---|---|---|
 | `baseOrigin` | `https://api.deepai.org` | upstream origin |
-| `laneVersion` | `"auto"` | `X-DeepAI-Code-Theos` lane: probe `/models` (unauthenticated) for the accepted value and cache it; set an explicit value like `"4"` to pin it |
+| `laneVersion` | `"auto"` | `X-DeepAI-Code-Theos` lane: probe `/models` for the accepted value and cache it (the endpoint requires auth since 2026-11-14; the plugin sends the key); set an explicit value like `"4"` to pin it |
 | `secretDir` | `""` | desktop credentials dir (empty = auto-detect) |
 | `lang` | `zh` | UI language (`zh` \| `en`) |
 | `debug` | `false` | verbose `console.error` logging — field **names** only, never values |
+| `maxInputBytes` | `0` (off) | opt-in guard: UTF-8 byte cap on the outgoing request JSON (after shaping, including instructions, history, tools and images). Larger requests get a local `400 context_length_exceeded` — no truncation, no upstream call, no lane probe. A conservative local safeguard against upstream silent context loss ([#11](https://github.com/aqiu817/magpie-deepaicode/issues/11)); bytes are not tokens and this does not repair the upstream or compact conversations. |
+
+For example, `magpie plugin options deepaicode '{"maxInputBytes":100000}'` enables a
+conservative local guard. Oversized inputs may be silently compressed upstream (head and
+tail survive, middle lost); this guard turns that into an explicit local failure instead.
 
 ## Troubleshooting
 
@@ -110,6 +115,7 @@ for `api.deepai.org`; with the env vars set, sign-in and quota worked immediatel
 |---|---|---|
 | `403` / `email_unverified` | e-mail not verified | click the verification link DeepAI sent you |
 | `401` | key invalid (re-login rotates it) | sign in to the desktop app again, or paste the new key |
+| `401` "not available with a VPN" / `not_available` | **exit-IP risk control** (since Dec 2025: datacenter/proxy IPs are rejected; the same key gets `auth_required` — normal — from a residential exit and `not_available` from a datacenter one) | **not a sign-in failure, do not re-login** — switch your proxy to a residential exit (home/broadband ISP). Plugin ≥0.2.9 passes the wording through and stops marking the account |
 | `302`/`401` right after a successful web login | stale credential | re-read the desktop credential file |
 | `426` "This version … no longer supported" | upstream raised the lane version | `laneVersion: "auto"` (the default since 0.2.1) re-probes it automatically; older plugin versions need an update |
 | `400` "This request is not one DeepAI Code sends." | old plugin (pre-0.2.1) tripping the upstream client check — on Node hosts it was the default `user-agent: node` | update the plugin to 0.2.1+ |
@@ -146,5 +152,5 @@ Chinese README: [README.zh-CN.md](./README.zh-CN.md).
 
 ## License
 
-MIT. Protocol knowledge was first mapped with the help of DeepAICode2API (MIT); see
+Apache-2.0. Protocol knowledge was first mapped with the help of DeepAICode2API (MIT); see
 [NOTICE](./NOTICE).

@@ -1,78 +1,153 @@
-# opencode-antigravity-bridge
+<div align="center">
 
-把你的 **Antigravity 订阅**变成 OpenCode、Amp、Claude Code 等客户端的模型后端——
-Gemini、Claude、GPT-OSS 全系可用。
+# Antigravity Bridge
 
-**[English version → README.en.md](README.en.md)**
+**用官方 `agy` CLI，把 Antigravity 订阅接进 Magpie、OpenCode、Claude Code 和 Amp。**
 
-## 它解决什么问题
+多个 Google 账号 · 共用普通模型 ID · 精简 prompt · 会话复用 · 可观测的 token 与缓存用量
 
-- 已经订阅了 Antigravity（Google AI Pro/Ultra 附带），却还要为 Gemini / Claude API
-  另开一份付费？这个插件让订阅直接服务你的编码客户端。
-- 不用逆向私有接口、不用伪装 IDE：它驱动**真实的 `agy` CLI**，走官方
-  Agent Client Protocol（ACP），Google 看到的是正版 CLI 发出的请求。
-- 客户端的工具（读写文件、跑命令等）原生透传给模型，不是文本约定 hack。
+[English](README.en.md) · [在线产品页](https://dylanliiii.github.io/opencode-antigravity-bridge/) · [30 秒上手](#30-秒上手) · [技术指南](#它是怎么工作的)
 
-## 核心特性
+</div>
 
-- **全订阅模型可用**：Gemini、Claude、GPT-OSS 一应俱全，会话中可随时切换模型
-  和思考等级；ACP 保持 Zed 兼容身份以支持 agy 的非 Gemini 模型 allowlist。
-- **Prompt 风险收敛**：精确移除独立计费伪 header、规范化已知 Agent SDK 身份句，
-  不全局改写用户正文；通用 429 不再被直接当作确定配额耗尽。
-- **异常防重发**：同一逻辑 Prompt 在提交后失败、取消或进程退出时，不会因客户端
-  自动重试再次交给 agy。
-- **流式输出 + 思考摘要 + 图片输入**：文本、思考过程、图片按顺序完整呈现。
-- **Claude Code 兼容**：支持尾随 system/developer 上下文、hooks、Skill /
-  ToolSearch 工具附加内容和用户排队消息，兼容非流式 Messages 响应。
-- **工具调用零损耗**：客户端工具以 MCP 原生工具的形式出现在模型面前，
-  支持长任务、并行调用；工具跑得再久也不会丢结果。
-- **会话不丢**：每轮结束自动记录会话状态（只存哈希，不落明文），
-  重启 magpie 或插件后上下文原样续上。
-- **额度可见**：在 Magpie 的 Usage 页面直接查看 Antigravity 订阅额度。
-- **上下文与用量可追踪**：向客户端声明上下文窗口，并在工具等待前读取生成级账单，
-  日志分别记录实际输入、缓存与 AGY 本地上下文估算。
-- **安全隔离**：不读取你的全局 MCP 配置和凭据；agy 的权限请求一律拒绝，
-  真正的操作都发生在客户端侧。
-- **省 token 实测**：见下。
+```sh
+magpie plugin add https://github.com/DylanLIiii/opencode-antigravity-bridge
+```
+
+> 直接从 GitHub 安装，无需 npm 发布。开发时也可安装本地 checkout。[在线产品页](https://dylanliiii.github.io/opencode-antigravity-bridge/)
+> 托管于 GitHub Pages；源码 [`docs/index.html`](docs/index.html) 是单个自包含的 HTML 文件，也可直接在本地浏览器中打开。
+
+## 为什么选它
+
+| | 你得到什么 | 依据 |
+| --- | --- | --- |
+| **官方 CLI 推理通道** | 使用真实的 `agy acp`（Agent Client Protocol）推理，可选 CloudCode 请求补充模型元数据 | 见[工作原理](#它是怎么工作的) |
+| **多账号，原生体验** | 每个 Google 账号在 Magpie 中独立成行，**共用不带前缀的普通模型 ID**，由 Magpie 的账号首选、开关与路由规则选择；会话、进程和额度按账号隔离 | 见[账号管理](#账号管理入口) |
+| **OpenCode 兼容** | 直接用 OpenCode 时，仍可用 `<账号>/<模型id>` 前缀选择账号 | 见[多账号](#多账号) |
+| **精简 agent（默认开启）** | 去掉 agy 自带约 8K 的编码 prompt；历史实测 "Reply OK" 输入 8,357 → 509（−94%） | 见[省 token 实测](#省-token-实测) |
+| **会话复用** | 每轮只发新增消息；空闲、淘汰或重启后按哈希快照 `session/resume` | 见[使用说明](#使用说明) |
+| **稳定前缀，利于缓存** | 会话指令保持稳定、恢复时补回，每轮只追加新消息，便于 Google 后端命中缓存；是否命中由 Google 决定 | 见[缓存命中](#缓存命中由-google-决定) |
+| **真正的客户端工具** | 客户端工具以 MCP 原生工具出现，支持并行、多轮、长耗时工具，每个调用只执行一次 | 见[客户端工具行为](#使用说明) |
+| **流式 · 思考 · 图片** | 文本与思考摘要流式输出，支持内联图片输入（需 agy 声明图片能力） | 见 [FAQ](#faq--注意事项) |
+| **用量看得见** | 日志区分实际输入、缓存读写、输出与思考量；Magpie Usage 页可看订阅额度 | 见[上下文与用量](#上下文窗口与压缩) |
+| **模型上下文元数据** | 官方默认声明 512K；选中已校验托管解锁副本后最多声明 1M。模型元数据可进一步降低上限，实际容量仍需验证 | 见[上下文解锁](#可选上下文解锁默认关闭) |
+
+可用模型取决于你安装的 agy 版本和账号实际开放的型号：插件会按账号探测后再列出，
+不保证所有 Gemini / Claude / GPT-OSS 型号都可用。
+
+模型发现可使用所选账号已有的 OAuth access token 查询 CloudCode 的上下文、输出和图片能力，
+结果按账号缓存五分钟，刷新失败保留上次结果。设置 `AGY_BRIDGE_CLOUDCODE_METADATA=0`
+可关闭这些凭据读取和元数据请求；WSL 模式不读取 Windows 宿主凭据。元数据不代表
+已验证的 agy 端到端容量。系统指令默认放在首轮 `<external_system_instructions>` 中，
+`AGY_BRIDGE_SYSTEM_APPEND=1` 才启用 ACP 声明支持的 system append。
 
 ## 省 token 实测
 
-agy 默认 agent 自带约 8,000 tokens 的编码 prompt。本插件通过最小化 agent
-配置把这部分干掉——客户端自己的 system prompt 和工具目录本来就是权威来源：
+agy 默认 agent 自带约 8,000 tokens 的编码 prompt。本插件默认使用最小化 agent
+配置，把这部分去掉，以客户端自己的 system prompt 和工具目录为准
+（`AGY_BRIDGE_MINIMAL_AGENT=0` 可关闭，这与 agy-cli 的默认关闭有意不同）。
+
+以下为**历史实测**，条件：agy 1.4.12，`gemini-3.8-flash`（三轮会话用 `gemini-3.8-flash-low`）。
+不同 agy 版本、模型和客户端 prompt 下数字会变化：
 
 | 场景 | input tokens |
 |---|---|
 | agy 默认 agent（"Reply OK"） | 8,357 |
-| 本插件（同一指令） | **509（-94%）** |
-| 三轮编码会话含一次工具调用 | **4,109 vs 15,351（-73%）** |
+| 本插件（同一指令） | **509（−94%）** |
+| 三轮编码会话含一次工具调用（两个客户端工具） | **4,109 vs 15,351（−73%）** |
 
-Prompt caching 由 Google 后端决定，本插件让请求前缀尽量稳定：实测 26k token
-的稳定 prompt 下缓存命中率 **91.7%**，OpenCode 这类带工具定义的长 prompt
-通常在 90% 以上。每轮只发新增消息，不重放历史。
+### 缓存命中由 Google 决定
 
-完整数据、缓存分析和测量方法见 [README.en.md](README.en.md#token-cost)。
+Prompt caching 由 Google 后端决定，插件不能保证命中率；它只让请求前缀尽量稳定：
+指令保存在会话设置中，原生 agy 1.5+ 恢复时重新设置同一份指令；每轮只追加新消息，不重放历史。历史实测（agy 1.4.12，同一会话多轮）：
+
+| 模型 · 稳定 prompt 大小 | 观察结果 |
+| --- | --- |
+| `gemini-4-argon-low` · 约 26k | 第 3 轮缓存读 23,944 / 26,097 = **91.7%** |
+| `gemini-4-argon-low` · 约 5.5k | 第 2–4 轮约 **62–64%** |
+| `gemini-3.8-flash-low` · 约 5.5k | 每轮缓存读 **0** |
+
+在这些 Argon 样本中，每轮约最后 2k tokens 不从缓存读取，因此命中率随 prompt 变大而上升；
+这个常数是从样本推断的，Google 未公开说明。**不承诺 90% 命中**：具体取决于模型、账号和 Google 后端。
+
+缓存数字的来源也要区分：能读到 agy 本地会话库的逐调用记录（`gen_metadata` / `steps`）时，
+`cache_read_input_tokens` 来自实际记录；读不到时，工具轮次的缓存用量是**有界估算**，
+不能证明 Google 实际缓存命中。ACP 输出量包含一次思考量。
+
+完整数据和测量方法见 [README.en.md](README.en.md#token-cost)。
+
+## 更多能力与边界
+
+- **模型与思考等级**：会话中可在 Magpie 模型选择器切换模型和思考等级；ACP 使用本插件的名称与版本。
+  型号以账号实际探测结果为准。
+- **Prompt 风险收敛**：精确移除独立计费伪 header、规范化已知 Agent SDK 身份句，
+  不全局改写用户正文；通用 429 不再被直接当作确定配额耗尽。
+- **异常防重发**：同一逻辑 Prompt 在提交后失败、超时或进程退出时，不会因客户端
+  自动重试再次交给 agy。仅有一种例外：客户端主动取消、且原 agy 会话仍存活并已确认取消、
+  期间没有工具调用时，相同请求重试会在同一会话里只发一句“请完整重答”的提示，
+  不会重发原 Prompt；账号、模型、工具、指令、工作目录任一变化或会话已推进则仍拒绝。
+- **流式输出 + 思考摘要 + 图片输入**：文本、思考过程、图片按顺序呈现。
+  agy 内部的会话标题摘要也在同一思考流里，其提示词回显不再转发到客户端
+  （诊断时可设 `AGY_BRIDGE_KEEP_SUMMARY_THOUGHTS=1` 恢复）。
+  过滤依据已知提示词签名：未验证原生来源标记；任意分片可能漏过，合法思考若回显相同签名
+  也可能被过滤。
+- **Claude Code 兼容**：支持尾随 system/developer 上下文、hooks、Skill /
+  ToolSearch 工具附加内容和用户排队消息，兼容非流式 Messages 响应。
+- **客户端工具原生透传**：客户端工具以 MCP 原生工具的形式出现在模型面前，支持并行调用和长任务；
+  超过 150 秒的工具先回复 "still running"，结果最终送达，每个调用只执行一次
+  （仍受 `AGY_BRIDGE_TOOL_TIMEOUT_MS` 等待上限约束）。
+- **会话续接**：每轮结束记录会话状态（只存哈希，不落明文），重启 Magpie 或插件后，
+  历史与指令哈希一致时通过 `session/resume` 续上；恢复失败或历史改写时按预算重放。
+- **额度可见**：在 Magpie 的 Usage 页面查看 Antigravity 订阅额度（仅展示，不自动停请求）。
+- **上下文与用量可追踪**：向客户端声明上下文窗口，并在工具等待前读取生成级账单，
+  日志分别记录实际输入、缓存与 AGY 本地上下文估算。
+- **安全隔离**：不读取你的全局 MCP 配置和凭据；已声明的客户端 MCP 工具权限请求会单次允许，
+  工具仍由客户端执行；agy 内置工具的权限请求会被拒绝。这不保证账号不受限制，也不排除 Google 政策变化。
 
 ## 30 秒上手
 
 前置要求：
 
 - 已安装 [magpie](https://github.com/yetone/magpie)，支持 OpenCode 风格插件
-- 已安装 [Antigravity CLI](https://antigravity.google)（`agy`）并至少交互式
-  登录过一次 Google 账号（实测版本 1.4.12 / 1.5.0）
+- 已安装 [Antigravity CLI](https://antigravity.google)（`agy`）；可在 Magpie 中添加
+  独立 Google 登录，也可复用已有 CLI 登录。UI 登录要求 `agy acp --login`
+  （已核对 1.5.4 的授权链接与输入流程）
 
 ```sh
-# 1. 安装插件（本地 checkout，尚未发布 npm）
-magpie plugin add ./opencode-antigravity-bridge
+# 1. 从 GitHub 安装插件
+magpie plugin add https://github.com/DylanLIiii/opencode-antigravity-bridge
 
-# 2. 交互式运行一次 agy 完成 Google 登录
-agy
-
-# 3. 在 Magpie 中：Providers → Antigravity Bridge → Sign in
-# 4. 选一个模型（可选思考等级），开始对话
+# 2. 在 Magpie 中：Providers → Antigravity Bridge → 登录
+#    已接入时点击「添加另一个 Antigravity Bridge 账号」，再选择「新增 Google 账号」
+# 3. 填写名称（例如 work），在浏览器完成 Google 登录，
+#    把最终回调页面的完整 URL 或授权码粘贴回 Magpie
+# 4. 在账号列表选择 work，选择普通模型（可选思考等级），开始对话
 ```
 
+### 账号管理入口
+
+原生模式下，在 **Providers → Antigravity Bridge** 中，首次接入点「登录」，已有连接点
+「添加另一个 Antigravity Bridge 账号」。这两个入口都会先显示操作选项，打开它们不会立即开始 Google
+登录，也不会替换已有账号。选项名称随 Magpie 的界面语言显示：
+
+| 操作 | 用途 |
+| --- | --- |
+| 使用已有 CLI 登录 | 验证当前 agy CLI 的登录，不启动新的 Google 登录 |
+| 导入账号 | 将已有配置目录或 token 文件导入为一个新名称的账号 |
+| 批量导入账号 | 从 JSON 清单一次导入多个账号 |
+| 新增 Google 账号 | 在浏览器登录 Google，保存为一个新名称的账号 |
+| 使用已保存的 Bridge 账号 | 将旧版本或 CLI 已保存的账号登记到 Magpie，无需重新登录 Google |
+
+新增和导入都会保留已有账号；名称已被使用时会拒绝操作，请换一个名称。
+Magpie 中每个账号独立显示一行，共用不带账号前缀的模型 ID。可在账号列表设为首选、启用或关闭，
+并使用 Magpie 的账号路由规则。会话、进程和额度按所选账号隔离。
+从 0.6.x 升级时，原默认 CLI 账号保留；对已有的每个命名账号，选择「使用已保存的 Bridge 账号」并填写
+原名称（例如 `work`），不需要再次 Google 授权。刷新模型目录后移除旧的账号前缀型号，保留普通型号。
+删除 Magpie 中的账号登记不会删除其配置目录；重新登记即可恢复，不会在重启时自动恢复被移除的登记。
+WSL 模式仅支持使用发行版内已有的 CLI 登录，不提供命名账号的新增或导入选项。
+
 客户端侧零配置：不需要改全局 MCP 配置，插件为每个 agy 进程创建隔离的临时
-agent。ACP `clientInfo` 固定使用 `zed / 0.0.0`，兼容 agy 的非 Gemini 模型 allowlist。
+agent。ACP `clientInfo` 使用本包名称与版本；模型列表按账号探测实际可用型号。
 
 ## 它是怎么工作的
 
@@ -97,20 +172,84 @@ Google Code Assist 后端
 **切换模型 / 思考等级**：在 magpie 的模型选择器中切换即可，会话不中断，
 历史保留。
 
-**多账号**：在 `~/.config/magpie-agy-bridge/accounts/<名称>/` 下为每个额外账号
-准备一个完整的 Gemini 配置目录（可用 `AGY_BRIDGE_ACCOUNTS_DIR` 覆盖根目录），
-并在该目录里交互式登录一次：
+**在 Magpie 中登录新账号**：通过上面的账号管理入口选择「新增 Google 账号」，
+输入账号名称并提交后，Magpie 打开 Google 授权链接（填写已有名称即重新登录该账号，见下文）；
+完成后把浏览器最终停留的 `https://antigravity.google/oauth-callback?...` 完整地址
+粘贴回 Magpie（推荐，也可只粘贴页面显示的授权码）。当前官方 CLI 使用这个网页回调，
+需要手动粘贴，没有本机自动回调。远程 Magpie 也使用相同流程。
+
+插件在隐藏临时目录里运行官方 `agy acp --login`，完整回调 URL 会先校验来源、路径
+及本次登录的 state，授权码再通过 stdin 交给原 agy 进程。PKCE、换取 token 和之后
+的刷新均由 agy 处理。只有 agy 成功退出、保存了含 refresh token 的文件、且独立
+`agy models` 检查通过，才通过导入后端发布账号并清除模型缓存。Magpie 的账号列表随后出现该名称，
+请求使用宿主选中的账号及其独立 ACP 进程池。
+
+凭据仅保存在 Bridge 的账号目录，Magpie 账户存储里只有本地账号引用；不会切换全局
+登录态。登录进程强制使用文件存储，POSIX 上目录为 `0700`、
+发布的 token 为 `0600`；Windows 的文件权限要求见下方。一次登录最多等待 10 分钟；
+新的登录会清理上次未完成的流程。取消开始或完成步骤会立即清理；关闭等待粘贴的
+界面后，插件会在到期或下次登录时清理隐藏目录和进程。失败后请重新开始，使用新回调。
+
+**重新登录与删除账号**：账号登录失效、或想换一个 Google 账号时，用「新增 Google
+账号」或「导入账号」并填写**已有名称**（大小写不限）即可重新登录。插件只替换该账号的
+登录凭据，对话记录、设置和日志都保留；新凭据先写入同一目录再原子替换，任一步失败
+旧凭据保持不变。完成后该账号已缓存的模型列表、探测结果和空闲的 agy 进程会被清掉，
+下一次请求用新凭据启动（进行中的回复会先完成）。批量清单导入仍然整体失败、不覆盖。
+
+在 Magpie 里移除账号行只会删除 Magpie 的登记，账号目录和凭据仍在磁盘上（Magpie
+不会通知插件）。要彻底删除并释放名称：
+
+```sh
+agy-bridge accounts remove work            # 删除磁盘上的账号目录
+agy-bridge accounts replace work <来源>    # 仅替换凭据（对应 UI 里的重新登录）
+```
+
+账号目录不存在或引用无效时，插件会告诉 Magpie 该账号需要重新登录（额度和请求都带
+「登录已失效」标记），而不是只显示一个读取失败。只有单个账号的导入表单会替换凭据；
+清单无论几条都拒绝已有名称。重新登录前就已开始的模型列表读取不会在之后写回缓存。中断的登录/导入留下的隐藏临时目录
+会在插件启动和下次登录时自动清理（只清理一小时前的）。
+
+模型列表会缓存每个账号的 `agy models` 结果（10 分钟，`AGY_BRIDGE_CATALOG_TTL_MS`
+可调），过期后先返回旧列表并在后台刷新，刷新失败时保留上次的列表；账号第一次读取
+最多等待 12 秒（`AGY_BRIDGE_CATALOG_WAIT_MS`）。以前每次刷新列表都要为每个账号
+冷启动一次 CLI（约 8 秒），多账号时容易超出 Magpie 的等待时间。
+
+### 多账号
+
+新 UI 登录会自动创建
+`~/.config/magpie-agy-bridge/accounts/<名称>/`（可用 `AGY_BRIDGE_ACCOUNTS_DIR`
+覆盖根目录）。也可手动准备一个完整的 Gemini 配置目录，并在该目录里登录一次：
 
 ```sh
 agy --gemini_dir=~/.config/magpie-agy-bridge/accounts/work
 ```
 
 登录产生的 `antigravity-cli/antigravity-oauth-token` 会落在该目录里。之后每个
-账号的模型都会以 `<名称>/<模型id>`（显示名带 `[名称]` 前缀）出现在 magpie 模型
-选择器里，选哪个就走哪个账号；会话、进程、快照和额度都按账号隔离。默认账号
-（agy 自己的全局登录态，模型不带前缀）始终保留。要求 agy 支持 `--gemini_dir`
+账号在 Magpie 中登记后独立列出，模型列表共用普通模型 ID。手动准备的目录需要通过
+「使用已保存的 Bridge 账号」登记。默认账号（agy 自己的全局登录态）始终保留。
+直接使用 OpenCode 时仍可通过 `<名称>/<模型id>`（显示名带 `[名称]` 前缀）选择账号。
+要求 agy 支持 `--gemini_dir`
  且账号使用文件 token 登录态——钥匙串/ADC 登录态是整机全局的，无法按目录隔离。
-刷新模型目录会重新扫描账号目录。
+
+**导入账号**：除了在配置目录里登录，也可以导入已有的 agy 登录——在账号管理操作中选
+「导入账号」或「批量导入账号」，也可用随包 CLI。路径是运行
+Magpie 那台机器上的路径，两者调用同一个后端：
+
+```sh
+agy-bridge accounts import work ~/.config/agy-work             # 配置目录
+agy-bridge accounts import work ~/token/antigravity-oauth-token   # token 文件
+agy-bridge accounts import --manifest accounts.json             # [{"name","source"}]
+agy-bridge accounts list
+```
+
+导入只复制 `antigravity-cli/antigravity-oauth-token`（`0600`，目录 `0700`）到
+`<账号根目录>/<名称>/`，之后仍由 agy 自己刷新。单个导入使用已有名称时视为重新登录（只替换凭据），批量清单绝不覆盖已有账号；
+清单会先整体校验，配置文件的批量复制要么全成功要么全不变；token 不会被打印。Magpie UI 导入还会登记
+各账号。如果宿主登记中断，配置目录仍保留，可通过「使用已保存的 Bridge 账号」补齐登记。
+CLI 导入后也需要在 Magpie 登记已有账号。Magpie 自带的 `magpie accounts import antigravity` 是另一套内置账号存储，
+不会流入本插件。
+刷新模型目录会检查对应账号的配置；已移除或无效的命名账号不会改用默认账号。
+旧 `<账号>/<模型>` 请求只在与 Magpie 所选账号一致时兼容，请将路由分组及客户端配置改为普通模型 ID。
 
 **Windows 文件登录态**：原生 Windows 上 agy 把默认登录放在 Windows 凭据管理器
 （整机只有一个 `gemini:antigravity` 条目）。只跑
@@ -191,17 +330,61 @@ Magpie 另有插件并发上限 16。池满时优先淘汰空闲进程，然后�
 
 ## 上下文窗口与压缩
 
-插件默认向宿主返回 `limit.context = 256000`，供客户端安排压缩和显示上下文占用。
-这是保守的客户端策略值。AGY 自身的 checkpoint 阈值、单步输入上限和模型物理窗口
-也会影响实际可用上下文。本机 AGY 1.5.3 的 ACP 配置只提供模型、思考等级和模式，
-尚未暴露上下文档位。
+插件使用官方 agy 时默认向宿主返回 `limit.context = 512000`，供客户端安排压缩和显示上下文占用。
+只有当前进程选中已校验的托管解锁副本，才能声明超过 512K，默认最多为模型物理上限
+1,048,576（1M）tokens。账号元数据／已知型号限制可进一步降低声明，GPT-OSS 始终不超过 131,072。
+实际容量与输出预留取决于 CLI、模型和账号，还受 checkpoint 阈值及单步输入上限影响；
+大上下文尚未经端到端验证。
 
-如果已独立确认当前 CLI、模型和账号能使用更大的窗口，可在 Bridge 进程环境中设置
-`AGY_BRIDGE_CONTEXT_WINDOW=512000`，重启插件并刷新客户端模型目录。
-该变量接受 1 至 1,048,576 的整数，非法值回到默认策略。
-GPT-OSS 的声明始终取配置值与 131,072 中的较小值。
-窗口声明只改变客户端收到的元数据，扩容效果仍取决于 AGY 本身。
+可在 Bridge 进程环境中设置 `AGY_BRIDGE_CONTEXT_WINDOW=256000` 降低声明，重启插件并刷新模型目录。
+该变量接受 1 至 1,048,576 的整数，非法值回到默认策略；有效值仍受当前模式和模型上限约束。
+例如官方模式设置 `700000` 仍最多声明 512,000，只有托管解锁模式才可生效为 700,000。
+窗口声明只改变客户端收到的元数据，不会自行解除 AGY 的限制。
+
+官方 ACP 自 agy 1.5.8 起发送含 `used` / `size` 的 `usage_update`。其中 `size` 是物理窗口元数据：
+本机官方 agy 1.5.9 的 Gemini carbon 探测即使未解锁也报告 `used = 0`、`size = 1048576`。该数值不会解锁 checkpoint 限制，
+也不能据此把官方客户端声明提升至 1M；逐步计费用量仍从本地会话库读取。
 每次提交的 1 MiB 文本预算另由 `AGY_BRIDGE_MAX_PROMPT_TEXT_BYTES` 控制。
+
+#### 可选上下文解锁（默认关闭）
+
+agy 没有原生参数可以放大上下文窗口或解除单条消息 64K 截断，唯一已知办法是与版本、
+架构绑定的机器码补丁，因此它是显式、可恢复的可选项，绝不会自动运行：
+
+```sh
+agy-bridge context status
+agy-bridge context unlock     # 需要 Python 3.8+；复制 agy，只补丁副本
+agy-bridge context disable [--purge]
+```
+
+**Magpie 界面入口**：在 Providers 中右键 Antigravity Bridge 行，选择
+「Antigravity Bridge 上下文设置」，或从侧边栏打开同名页面。选择默认或托管解锁，审阅后确认，
+页面会异步执行并显示结果；失败后可重试，也可恢复默认。保存后重启 Magpie 或重新加载 Bridge 插件，
+再刷新模型目录。页面分别显示已保存模式、下次启动校验结果和当前进程实际模式；已有会话保持原模式。
+入口调用下面同一套补丁流程，上述 CLI 命令继续可用。WSL 模式仅显示状态说明，不能修改宿主机的解锁设置。
+
+补丁只针对已知构建生成受校验的副本。已知旧构建的补丁移除的是 agy 的 256K checkpoint gate，补丁后的阈值约为
+983K（983,040），这是 gate 数值，**不代表已验证 1M 可用容量**；新版本 agy 的长上下文效果同样未经验证。
+
+`unlock` 把官方 `agy` 复制到 `~/.config/magpie-agy-bridge/context-unlock/`
+（`AGY_BRIDGE_CONTEXT_DIR`），用固定且校验 SHA-256 的
+[`agy-patch.py`](https://github.com/lili-luo/dsh-plugin-bundle/tree/0a90ec37c69430608084e33ebc2f891e328c9e89/agy-context-unlock)
+（MIT，Copyright (c) 2026 lili-luo，见 `vendor/agy-context-unlock`）**只补丁副本**，
+复查全部六个 gate，并把来源/补丁脚本/补丁后三者的 SHA-256、版本和架构写入 manifest。
+官方安装从不被修改。若构建未知、gate 不匹配，或官方 agy 之后变化（如 `agy update`），
+桥继续使用官方 agy，客户端声明最多为默认 512K；更新后请重新 `unlock`。`unlock`/`disable` 后重启
+Magpie：agy 二进制在启动时选定，运行中的会话不会切换上下文模式。只有选中已校验的副本
+时，桥才允许向客户端声明超过 512K，默认最多 1,048,576（1M）；模型元数据可降低上限，
+`AGY_BRIDGE_CONTEXT_WINDOW` 可在模式上限内调整，GPT-OSS 仍最多为 131,072。
+选中托管副本后只应用 `AGY_BRIDGE_MAX_PROMPT_TEXT_BYTES`，不再套用官方 agy 的
+180,000 字节上限。该声明只是客户端压缩策略，不是已验证的上限。**限制：**上游仅验证
+agy 1.4.12–1.5.3；本地对 1.5.4 和 1.5.9（macOS arm64）运行固定补丁器的 dry-run 均命中全部六个 gate。
+1.5.9 未生成实际补丁二进制，未进行大上下文推理；这些 dry-run 不扩大上游验证范围，
+1.5.4、1.5.9 及其他平台均未做端到端长上下文运行。
+
+选择副本时会校验官方源文件和副本的 SHA-256。已发布副本按哈希复用，发布失败保留旧的
+manifest；旧副本留到显式 `context disable --purge` 才删除。普通 `disable` 仅关闭选择。
+使用 `--purge` 前请停止仍使用副本的 Magpie 进程。
 
 生成级用量日志 `agy_bridge_model_usage` 包含账单来源 `gen_metadata` 或 `steps`、
 实际输入、缓存读写、输出、思考量及 `context_tokens`。生成记录提供的
@@ -215,6 +398,10 @@ GPT-OSS 的声明始终取配置值与 131,072 中的较小值。
 [ACP 接入方案](https://linux.do/t/topic/3133812) ·
 [参考实现](https://github.com/lili-luo/dsh-plugin-bundle/blob/457b9395e9bd8a1aefae2b83cda7e5e9e08af783/dsh-llm-antigravity-acp/src/usage-db.ts)
 
+## Windows 宿主 + 仅安装在 WSL2 的 agy
+
+在 Windows 上启动 Magpie 前设置 `AGY_BRIDGE_WSL_DISTRO=<发行版>`。此时 `AGY_PATH` 是该发行版内的单个 Linux 可执行文件（绝对路径如 `/home/me/.local/bin/agy`，或裸 `agy`）；可选 `AGY_BRIDGE_WSL_EXE` 覆盖 `wsl.exe`。桥不会扫描发行版，也不会回退到原生 agy；配置在重启 Magpie 前固定。要求：WSL interop、标准 `/mnt/<盘符>` 自动挂载、同一发行版的默认账号已登录 agy。原生 Windows/macOS/Linux 不受影响。WSL 模式明确不支持：命名 profile、profile 导入、浏览器 OAuth 账号登录、额度查询、上下文解锁与逐步会话数据库用量（改用估算）；UNC 路径会被拒绝，自定义挂载根不受支持。仅用模拟启动/ACP/MCP 夹具测试，未在真实 Windows/WSL 主机验证。
+
 ## FAQ / 注意事项
 
 - **图片**：只支持内联 base64（PNG/JPEG/GIF/WebP），不支持远程 URL 和二进制/PDF 文档；纯文本 document 和 search_result 可用。
@@ -224,20 +411,28 @@ GPT-OSS 的声明始终取配置值与 131,072 中的较小值。
   这些路径已有自动化测试；维护者尚未完成 Windows 实机验证。
 - **账号**：默认一个 Google 账号（agy 自己的登录态）；插件不会调用 ACP
   `authenticate` 去切换登录。需要多账号时使用上方"多账号"小节的
-  `--gemini_dir` 隔离方案（模型名 `<账号>/<模型id>` 前缀路由）。Windows 上
+  `--gemini_dir` 隔离方案（Magpie 使用原生账号行，OpenCode 使用 `<账号>/<模型id>` 前缀）。Windows 上
   命名账号还需要该小节的"文件登录态"开关，否则 agy 会读取整机全局的凭据管理器。
-- **Prompt Guard**：默认开启，仅处理 system 中的独立计费元数据和已知 Agent SDK
-  身份句；设置 `AGY_BRIDGE_PROMPT_GUARD=0` 可关闭。不会全局替换厂商名称或清洗 user 正文。
+- **Prompt Guard**：默认开启，处理 system 中的独立计费元数据和已知 Agent SDK
+  身份句；设置 `AGY_BRIDGE_PROMPT_GUARD=0` 可关闭该入口规范化。系统文本出口还会等义改写
+  已知不兼容短语；用户提交文本中仅 Codex GPT-5 身份短语会改写，不会全局替换厂商名称。
 - **错误与重试**：通用 `RESOURCE_EXHAUSTED` 不再被当作确定配额耗尽；已提交 Prompt
-  的相同请求重试会返回 `prompt_outcome_unknown`，不会再次调用 `session/prompt`。
+  的相同请求重试会返回 `prompt_outcome_unknown`，不会再次调用 `session/prompt`
+  （客户端主动取消且原会话仍存活的情形除外，见上文“异常防重发”）。
 - **会话状态文件**：`$XDG_STATE_HOME/magpie-agy-bridge/sessions.json`
-  （0600，仅哈希），可用 `AGY_BRIDGE_STATE_FILE` 覆盖。system instructions 只在
-  `session/new` 安装，resume 不重复 append；恢复失败保留旧快照。
-- **超时**：启动 60s、agy 无实质输出 120s、等客户端工具结果 30min，可用
-  `AGY_BRIDGE_START_TIMEOUT_MS` / `AGY_BRIDGE_TURN_TIMEOUT_MS` /
+  （0600，仅哈希），可用 `AGY_BRIDGE_STATE_FILE` 覆盖。默认首轮用户输入携带系统指令；
+  显式启用 `AGY_BRIDGE_SYSTEM_APPEND=1` 且 ACP 支持时通过 `session/new` 安装指令；
+  原生 agy 1.5+ 的 resume 会重新设置同一份 append，避免恢复后丢失，也不会累加或重复放进用户消息。
+  旧版 ACP 保留原行为；恢复失败保留旧快照。
+- **超时**：启动 60s、agy 无实质输出 10min（0.6.5 起，原为 120s）、等客户端工具结果
+  30min，可用 `AGY_BRIDGE_START_TIMEOUT_MS` / `AGY_BRIDGE_TURN_TIMEOUT_MS` /
   `AGY_BRIDGE_TOOL_TIMEOUT_MS` 调整（正毫秒数）。只有非空正文/思考和真实工具调用/结果
   会更新模型进展；标题、状态、空 chunk、日志重试和 SSE 心跳不会续期。
-  工具结果等待使用独立期限。超时停止自有进程/工具资源并删除临时目录。
+  工具结果等待使用独立期限。生成工具参数期间 agy 没有可靠的进展信号，大型 `Write`
+  可能静默数分钟，因此默认值放宽到 10 分钟。代价是真正卡住的轮次要等更久才报
+  `upstream_idle_timeout`；Bridge 并不能检测工具参数生成进度。需要更快发现停滞时可设置更短的
+  有限值（如 `AGY_BRIDGE_TURN_TIMEOUT_MS=120000`）并重启宿主。客户端或网关有自己的期限，
+  仍可能更早取消请求。超时停止自有进程/工具资源并删除临时目录。
 - **Argon 慢响应**：裸 `gemini-4-argon` 默认选 medium（目录存在该等级时），显式
   high/low 仍有效；其他 family 仍优先 high。此默认值不能修复 agy/Google 上游阻塞。
   流式响应附着回合后立即发送已有的 Anthropic `message_start`，等待输出时每 15s 发
@@ -248,10 +443,12 @@ GPT-OSS 的声明始终取配置值与 131,072 中的较小值。
   实际选择的 effort 和超时配置建议。已提交的请求标记 `retryable: false`，相同重试返回
   409 `prompt_outcome_unknown`；进程内有界去重保留默认至多 6 小时，不跨重启。
   心跳不能绕过客户端总时限。详细行为及清理边界见英文说明。
-- **用量**：ACP 一轮只给一次累计值、agy 不推 `usage_update`；插件从 agy 本地会话库
+- **用量**：ACP 的 `session/prompt` 结果提供回合累计值；官方 agy 1.5.8 起还发送
+  `usage_update` 的 `used` / `size` 上下文占用信息，`size` 只代表物理窗口，不解除 checkpoint 限制。
+  逐响应计费仍由插件从 agy 本地会话库
   （`~/.gemini/antigravity-cli/conversations/<sessionId>.db`）优先读 `gen_metadata`，
   生成结束即能读取，工具等待期间也可得到真实用量。旧版或未使用该表的会话使用完成的
-  `steps` 记录，同一回合固定一个来源。每个响应报自己覆盖的调用（含缓存读），最终与
+  `steps` 记录，同一回合固定一个来源。每个响应报自己覆盖的调用（含缓存读），同一模型生成拆出的后续并行工具子步报 `0` 增量用量并保留游标，最终与
   ACP 累计输入核对。运行时无 `node:sqlite` / `bun:sqlite` 或读不到完整记录时回落估算；
   `AGY_BRIDGE_STEP_USAGE=0` 可完全关闭会话库读取。
 - **长输出续写**：撞 `max_tokens` 时在同一会话、同一响应里自动续写，最多 3 次
@@ -286,6 +483,14 @@ AGY 正在重复等待或已经停止等待的两种情况均可继续。历史�
 `prompt_budget_exceeded`，且不含“prompt is too long”字样，避免刚压缩后立即循环；
 此时需缩短摘要或当前输入。更早的摘要不会阻止后续再次压缩。
 客户端是否自动执行压缩取决于其错误处理。客户端负责保留完整历史并决定如何摘要。
+对于已核对的 OpenCode v1.2.0 / v2.2.7 完整标准压缩提示词（含 checkpoint 更新），
+Bridge 使用独立、无工具的临时会话生成摘要。
+超长历史按顺序拆成最多 16 个不切断 UTF-8 字符的片段，每次提交均满足 ACP 上限，
+最后才请求摘要；不会为了分片而删掉历史，中间确认回复不显示，原会话仍拥有待完成工具。
+包含包装文字的整个计划须先通过总文本预算检查，再发送第一个片段。这会增加模型调用次数，
+且仍受模型上下文窗口约束；压缩预算超限返回 `prompt_budget_exceeded`，不含触发再次压缩的
+错误短语。自定义或未识别的压缩提示词继续走普通请求和预算检查。取消或上游失败会停止
+剩余片段，已提交的请求不会自动重放。
 `AGY_BRIDGE_EVENTS=0` 可关闭包含会话 ID、恢复原因和文本大小的限频诊断日志。
 
 完整环境变量表、限制条件和开发/测试说明见
